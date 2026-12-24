@@ -1,0 +1,33 @@
+# Large local data & trained weights (push weights to Hugging Face Space via Git LFS, not GitHub)
+Reference/
+Original Images.zip
+riceleaf_model_bundle.zip
+*.keras
+*.h5
+*.tflite
+*.onnx
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+backend/artifacts/
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.env.local
+.env
+.env*.local
+!frontend/.env.local.example
+
+# Nested Hugging Face Space git repo inside backend/
+backend/.git/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

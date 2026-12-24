@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+:root {
+  /* Warm minimalist canvas inspired by clean editorial dashboards */
+  --canvas: #f3f2ed;
+  --surface: #ffffff;
+  --surface-subtle: #ebeae3;
+  --border-subtle: #e5e3dc;
+  --border-strong: #cfccc2;
+
+  --ink: #111310;
+  --ink-secondary: #4a4d47;
+  --ink-muted: #767871;
+
+  /* Paddy green accent matching RiceLeaf */
+  --brand: #1b7a43;
+  --brand-hover: #156236;
+  --brand-soft: #e9f4ee;
+  --brand-border: #c1e1ce;
+
+  /* Class accents */
+  --healthy: #1b7a43;
+  --healthy-bg: #e9f4ee;
+  --healthy-border: #c1e1ce;
+
+  --brown-spot: #a3521e;
+  --brown-spot-bg: #fbf0e6;
+  --brown-spot-border: #ecccb0;
+
+  --blb: #824334;
+  --blb-bg: #f8ebe7;
+  --blb-border: #e5c3b9;
+
+  --tungro: #a66706;
+  --tungro-bg: #fcf3de;
+  --tungro-border: #edd395;
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-subtle: var(--surface-subtle);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+
+  --color-ink: var(--ink);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+
+  --color-brand: var(--brand);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-border: var(--brand-border);
+
+  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  background-color: var(--canvas);
+  color: var(--ink);
+  overflow-x: hidden;
+}
+
+/* Hide scrollbar on horizontal mobile nav pill row */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-muted);
+}
