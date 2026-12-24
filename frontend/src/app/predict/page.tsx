@@ -39,6 +39,25 @@ export default function PredictPage() {
   const [lang, setLang] = useState<Lang>("en");
   const t = UI_TEXT[lang];
 
+  // Sync initial tab from URL path (/history, /guide, /predict, /)
+  useEffect(() => {
+    const path = window.location.pathname.toLowerCase();
+    let initial: NavTab | null = null;
+    if (path === "/history") initial = "history";
+    else if (path === "/guide") initial = "guide";
+    if (initial) {
+      Promise.resolve().then(() => setActiveTab(initial));
+    }
+  }, []);
+
+  const handleTabChange = useCallback((tab: NavTab) => {
+    setActiveTab(tab);
+    const target = tab === "diagnose" ? "/predict" : `/${tab}`;
+    if (typeof window !== "undefined" && window.location.pathname !== target) {
+      window.history.replaceState(null, "", target);
+    }
+  }, []);
+
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(true);
 
@@ -297,7 +316,7 @@ export default function PredictPage() {
     <div className="flex min-h-screen flex-col bg-canvas">
       <BrandHeader
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={handleTabChange}
         historyCount={history.length}
         health={health}
         checking={checkingHealth}
