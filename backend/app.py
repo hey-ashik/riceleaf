@@ -1,0 +1,460 @@
+"""
+RiceLeafBD — FastAPI Inference Backend
+Ready for both local development (port 8000) and Hugging Face Spaces Docker (port 7860).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import os
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+from disease_info import DISEASE_INFO, get_disease_info
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+logger = logging.getLogger("riceleaf-api")
+
+BASE_DIR = Path(__file__).resolve().parent
+MODEL_PATH = Path(os.getenv("MODEL_PATH", str(BASE_DIR / "rice_model.keras")))
+CLASSES_PATH = Path(os.getenv("CLASSES_PATH", str(BASE_DIR / "classes.json")))
+META_PATH = Path(os.getenv("META_PATH", str(BASE_DIR / "model_meta.json")))
+MAX_UPLOAD_MB = float(os.getenv("MAX_UPLOAD_MB", "15"))
+MAX_UPLOAD_BYTES = int(MAX_UPLOAD_MB * 1024 * 1024)
+ALLOWED_CONTENT_TYPES = {
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+    "image/bmp",
+}
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("ALLOWED_ORIGINS", "*").split(",")
+    if origin.strip()
+]
+
+# In-memory model state loaded once at startup
+state: dict[str, Any] = {
+    "model": None,
+    "model_loaded": False,
+    "model_exists": False,
+    "load_error": None,
+    "classes": [],
+    "img_size": 224,
+    "meta": {},
+    "preprocessing": "raw_0_255_float32_builtin_efficientnetv2",
+}
+
+
+def _strip_unsupported_keras_keys(obj: Any, drop_keys: set[str]) -> int:
+    """Recursively remove keys added in newer Keras versions (e.g. input_axes/output_axes)."""
+    removed = 0
+    if isinstance(obj, dict):
+        for key in list(obj.keys()):
+            if key in drop_keys:
+                del obj[key]
+                removed += 1
+            else:
+                removed += _strip_unsupported_keras_keys(obj[key], drop_keys)
+    elif isinstance(obj, list):
+        for item in obj:
+            removed += _strip_unsupported_keras_keys(item, drop_keys)
+    return removed
+
+
+def _load_keras_model_compat(tf_module: Any, model_path: Path) -> Any:
+    """Load .keras model, stripping newer VarianceScaling keys if running on older Keras (e.g. Python 3.10)."""
+    try:
+        return tf_module.keras.models.load_model(str(model_path), compile=False)
+    except TypeError as exc:
+        err_text = str(exc)
+        if not any(
+            k in err_text
+            for k in (
+                "input_axes",
+                "output_axes",
+                "renorm",
+                "quantization_config",
+                "Unrecognized keyword",
+                "unexpected keyword",
+            )
+        ):
+            raise
+        logger.warning(
+            "Detected newer Keras schema (%s); creating a compatible copy in /tmp...",
+            exc,
+        )
+        import tempfile
+        import zipfile
+
+        drop_keys = {
+            "input_axes",
+            "output_axes",
+            "renorm",
+            "renorm_clipping",
+            "renorm_momentum",
+            "quantization_config",
+        }
+        with tempfile.NamedTemporaryFile(suffix=".keras", delete=False) as tmp:
+            compat_path = Path(tmp.name)
+
+        try:
+            with zipfile.ZipFile(model_path, "r") as zin, zipfile.ZipFile(
+                compat_path, "w", compression=zipfile.ZIP_DEFLATED
+            ) as zout:
+                for item in zin.infolist():
+                    data = zin.read(item.filename)
+                    if item.filename == "config.json":
+                        cfg = json.loads(data.decode("utf-8"))
+                        removed = _strip_unsupported_keras_keys(cfg, drop_keys)
+                        logger.info("Stripped %d unsupported Keras keys from config.json", removed)
+                        data = json.dumps(cfg).encode("utf-8")
+                    zout.writestr(item, data)
+            return tf_module.keras.models.load_model(str(compat_path), compile=False)
+        finally:
+            try:
+                compat_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def load_artifacts() -> None:
+    """Load classes.json, model_meta.json, and rice_model.keras once."""
+    # 1. Load class labels
+    if CLASSES_PATH.exists():
+        with open(CLASSES_PATH, "r", encoding="utf-8") as f:
+            state["classes"] = json.load(f)
+    else:
+        state["classes"] = sorted(DISEASE_INFO.keys())
+
+    # 2. Load optional training metadata
+    if META_PATH.exists():
+        try:
+            with open(META_PATH, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            state["meta"] = meta
+            if isinstance(meta.get("img_size"), int):
+                state["img_size"] = meta["img_size"]
+            if isinstance(meta.get("classes"), list) and meta["classes"]:
+                state["classes"] = meta["classes"]
+            if meta.get("preprocessing"):
+                state["preprocessing"] = meta["preprocessing"]
+        except Exception as exc:
+            logger.warning("Failed to parse model_meta.json: %s", exc)
+
+    # 3. Load Keras model if present
+    state["model_exists"] = MODEL_PATH.exists()
+    if not state["model_exists"]:
+        msg = (
+            f"Model file not found at '{MODEL_PATH.name}'. "
+            "Train your model using ml/train_colab.ipynb on Google Colab, download "
+            "riceleaf_model_bundle.zip, and copy rice_model.keras, classes.json, and "
+            "model_meta.json into backend/."
+        )
+        state["model"] = None
+        state["model_loaded"] = False
+        state["load_error"] = msg
+        logger.warning(msg)
+        return
+
+    try:
+        import tensorflow as tf
+
+        logger.info("Loading model from %s (TensorFlow %s)...", MODEL_PATH, tf.__version__)
+        model = _load_keras_model_compat(tf, MODEL_PATH)
+
+        # Infer spatial input size directly from the model if possible
+        inferred_shape = model.input_shape
+        if isinstance(inferred_shape, list):
+            inferred_shape = inferred_shape[0]
+        if inferred_shape and len(inferred_shape) == 4 and inferred_shape[1]:
+            state["img_size"] = int(inferred_shape[1])
+
+        # Warm up with one dummy forward pass so the first user request is snappy
+        dummy = np.zeros((1, state["img_size"], state["img_size"], 3), dtype=np.float32)
+        _ = model.predict(dummy, verbose=0)
+
+        state["model"] = model
+        state["model_loaded"] = True
+        state["load_error"] = None
+        logger.info(
+            "Model loaded successfully! Classes=%s | img_size=%d",
+            state["classes"],
+            state["img_size"],
+        )
+    except Exception as exc:
+        msg = f"Failed to load model '{MODEL_PATH.name}': {exc}"
+        state["model"] = None
+        state["model_loaded"] = False
+        state["load_error"] = msg
+        logger.exception(msg)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    load_artifacts()
+    yield
+    state["model"] = None
+
+
+app = FastAPI(
+    title="RiceLeafBD Disease Diagnosis API",
+    description=(
+        "FastAPI inference server for classifying rice leaf diseases "
+        "(Healthy Leaf, Bacterial Leaf Blight, Brown Spot, Tungro Virus) "
+        "using EfficientNetV2 trained on the RiceLeafBD dataset."
+    ),
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+# If ALLOWED_ORIGINS is "*", credentials must be False per CORS specification.
+allow_all = "*" in ALLOWED_ORIGINS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"] if allow_all else ALLOWED_ORIGINS,
+    allow_credentials=not allow_all,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def preprocess_image(image_bytes: bytes, img_size: int) -> tuple[np.ndarray, dict[str, int]]:
+    """Decode uploaded image bytes safely, fix EXIF rotation, convert to RGB, and resize."""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as raw:
+            raw.load()
+            fixed = ImageOps.exif_transpose(raw)
+            rgb = fixed.convert("RGB")
+            orig_size = {"width": rgb.width, "height": rgb.height}
+            resized = rgb.resize((img_size, img_size), Image.Resampling.BILINEAR)
+    except (UnidentifiedImageError, OSError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid image file. Please upload a valid JPG, PNG, WEBP, or BMP photo.",
+        ) from exc
+
+    arr = np.asarray(resized, dtype=np.float32)
+
+    # Match training preprocessing exactly
+    if state["preprocessing"] == "rescale_0_1":
+        arr = arr / 255.0
+
+    batch = np.expand_dims(arr, axis=0)
+    return batch, orig_size
+
+
+@app.get("/")
+def root() -> dict[str, Any]:
+    status = "ready" if state["model_loaded"] else ("model_error" if state["model_exists"] else "model_missing")
+    return {
+        "service": "RiceLeafBD Disease Diagnosis API",
+        "status": status,
+        "model_loaded": state["model_loaded"],
+        "model_exists": state["model_exists"],
+        "endpoints": {
+            "health": "/health",
+            "predict": "/predict",
+            "docs": "/docs",
+        },
+    }
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    meta = state["meta"]
+    status = "ok" if state["model_loaded"] else ("model_error" if state["model_exists"] else "model_missing")
+    return {
+        "status": status,
+        "model_loaded": state["model_loaded"],
+        "model_exists": state["model_exists"],
+        "load_error": state["load_error"],
+        "model_name": meta.get("model_name", "RiceLeafBD-EfficientNetV2B0"),
+        "architecture": meta.get("architecture", "EfficientNetV2B0"),
+        "img_size": state["img_size"],
+        "classes": state["classes"],
+        "val_accuracy": meta.get("val_accuracy"),
+        "macro_f1": meta.get("macro_f1"),
+        "macro_auc": meta.get("macro_auc"),
+        "total_images": meta.get("total_images"),
+        "trained_at": meta.get("trained_at"),
+    }
+
+
+@app.post("/predict")
+async def predict(file: UploadFile = File(...)) -> dict[str, Any]:
+    if not state["model_loaded"] or state["model"] is None:
+        raise HTTPException(
+            status_code=503,
+            detail=state["load_error"]
+            or "Model is not loaded yet. Please place rice_model.keras in backend/ and restart the server.",
+        )
+
+    content_type = (file.content_type or "").lower()
+    if content_type and content_type not in ALLOWED_CONTENT_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type '{content_type}'. Please upload a JPG, PNG, WEBP, or BMP image.",
+        )
+
+    image_bytes = await file.read()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(image_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Image exceeds the {MAX_UPLOAD_MB:.0f} MB upload limit.",
+        )
+
+    batch, orig_size = preprocess_image(image_bytes, state["img_size"])
+
+    start = time.perf_counter()
+    raw_probs = state["model"].predict(batch, verbose=0)[0]
+    inference_ms = round((time.perf_counter() - start) * 1000, 1)
+
+    probs = np.asarray(raw_probs, dtype=np.float64)
+    # Safeguard if a model returns logits instead of softmax probabilities
+    if probs.min() < 0 or abs(float(probs.sum()) - 1.0) > 1e-2:
+        exp = np.exp(probs - np.max(probs))
+        probs = exp / exp.sum()
+
+    classes: list[str] = state["classes"]
+    if len(classes) != len(probs):
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Class label count ({len(classes)}) does not match model outputs ({len(probs)}). "
+                "Make sure classes.json came from the same training run as rice_model.keras."
+            ),
+        )
+
+    pred_idx = int(np.argmax(probs))
+    predicted_class = classes[pred_idx]
+    confidence = round(float(probs[pred_idx]) * 100, 2)
+
+    scores = sorted(
+        [
+            {
+                "label": cls,
+                "probability": round(float(p) * 100, 2),
+                "severity": get_disease_info(cls)["severity"],
+            }
+            for cls, p in zip(classes, probs)
+        ],
+        key=lambda item: item["probability"],
+        reverse=True,
+    )
+
+    info = get_disease_info(predicted_class)
+    return {
+        "prediction": predicted_class,
+        "confidence": confidence,
+        "low_confidence": confidence < 60.0,
+        "scores": scores,
+        "details": info,
+        "meta": {
+            "filename": file.filename or "uploaded_leaf",
+            "original_size": orig_size,
+            "model_input_size": state["img_size"],
+            "inference_ms": inference_ms,
+            "architecture": state["meta"].get("architecture", "EfficientNetV2B0"),
+            "val_accuracy": state["meta"].get("val_accuracy"),
+        },
+    }
+
+
+# Module-level Gradio + ZeroGPU entrypoint for Hugging Face Spaces.
+# Uses Gradio's SINGLE built-in server on port 7860 (no duplicate uvicorn bind / Errno 98)
+# and attaches our /health, /predict, and CORS preflight handlers directly to it.
+if os.getenv("SPACE_ID") and __name__ == "__main__":
+    import threading
+    import gradio as gr
+    import spaces  # type: ignore
+    from fastapi import APIRouter
+    from fastapi.responses import JSONResponse, Response
+
+    @spaces.GPU(duration=60)
+    def _zerogpu_ping() -> str:
+        return "ready"
+
+    def _cors_headers() -> dict[str, str]:
+        return {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "*",
+        }
+
+    with gr.Blocks(title="RiceLeafBD Disease Diagnosis API") as demo:
+        gr.Markdown(
+            "# RiceLeafBD Disease Diagnosis API\n"
+            "FastAPI inference backend is online.\n\n"
+            "- `GET /health` — Model status & metrics\n"
+            "- `POST /predict` — Upload a leaf photo (`file` field)"
+        )
+        _btn = gr.Button("Check GPU Hook", visible=False)
+        _out = gr.Textbox(visible=False)
+        _btn.click(fn=_zerogpu_ping, outputs=_out)
+
+    # Load model once before opening traffic
+    load_artifacts()
+
+    port = int(os.getenv("PORT", os.getenv("GRADIO_SERVER_PORT", "7860")))
+    try:
+        import uvicorn  # noqa: F401
+    except ImportError:
+        pass
+
+    gr_app, local_url, _ = demo.launch(
+        server_name="0.0.0.0",
+        server_port=port,
+        prevent_thread_lock=True,
+        ssr_mode=False,
+    )
+    logger.info("Gradio launched cleanly at %s — attaching /health and /predict", local_url)
+
+    api_router = APIRouter()
+
+    @api_router.options("/health")
+    @api_router.options("/predict")
+    async def _preflight() -> Response:
+        return Response(status_code=204, headers=_cors_headers())
+
+    @api_router.get("/health")
+    async def _hf_health() -> JSONResponse:
+        return JSONResponse(content=health(), headers=_cors_headers())
+
+    @api_router.post("/predict")
+    async def _hf_predict(file: UploadFile = File(...)) -> JSONResponse:
+        try:
+            payload = await predict(file)
+            return JSONResponse(content=payload, headers=_cors_headers())
+        except HTTPException as exc:
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"detail": exc.detail},
+                headers=_cors_headers(),
+            )
+
+    # Prepend our API routes directly on Gradio's router so they match before Gradio's SPA catch-all
+    for route in reversed(api_router.routes):
+        gr_app.router.routes.insert(0, route)
+    logger.info("Registered %d API routes on Gradio router", len(api_router.routes))
+
+    # Keep the process alive cleanly
+    threading.Event().wait()
+
+elif __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("PORT", "8000"))
+    uvicorn.run(app, host="0.0.0.0", port=port, reload=False)

@@ -1,0 +1,58 @@
+{
+  "model_name": "RiceLeafBD-EfficientNetV2B0",
+  "architecture": "EfficientNetV2B0",
+  "paper_reference": "Empowering Agricultural Insights: RiceLeafBD (arXiv:2501.08912)",
+  "img_size": 224,
+  "preprocessing": "raw_0_255_float32_builtin_efficientnetv2",
+  "classes": [
+    "Bacterial Leaf Blight",
+    "Brown Spot",
+    "Healthy Leaf",
+    "Tungro Virus"
+  ],
+  "num_classes": 4,
+  "dataset_counts": {
+    "Bacterial Leaf Blight": 422,
+    "Brown Spot": 356,
+    "Healthy Leaf": 252,
+    "Tungro Virus": 530
+  },
+  "total_images": 1560,
+  "train_images": 1248,
+  "val_images": 312,
+  "val_accuracy": 0.9006,
+  "macro_f1": 0.9164,
+  "macro_auc": 0.9841,
+  "per_class_metrics": {
+    "Bacterial Leaf Blight": {
+      "precision": 0.8065,
+      "recall": 0.8824,
+      "f1_score": 0.8427,
+      "auc": 0.9721,
+      "support": 85
+    },
+    "Brown Spot": {
+      "precision": 0.9714,
+      "recall": 0.9577,
+      "f1_score": 0.9645,
+      "auc": 0.9934,
+      "support": 71
+    },
+    "Healthy Leaf": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "auc": 1.0,
+      "support": 50
+    },
+    "Tungro Virus": {
+      "precision": 0.8889,
+      "recall": 0.8302,
+      "f1_score": 0.8585,
+      "auc": 0.9711,
+      "support": 106
+    }
+  },
+  "trained_at": "2026-12-24T20:18:17.366262+00:00",
+  "tensorflow_version": "2.22.0"
+}
