@@ -30,6 +30,9 @@ CLASSES_PATH = Path(os.getenv("CLASSES_PATH", str(BASE_DIR / "classes.json")))
 META_PATH = Path(os.getenv("META_PATH", str(BASE_DIR / "model_meta.json")))
 MAX_UPLOAD_MB = float(os.getenv("MAX_UPLOAD_MB", "15"))
 MAX_UPLOAD_BYTES = int(MAX_UPLOAD_MB * 1024 * 1024)
+# Minimum fraction of natural rice-foliage HSV pixels required to accept an image as a leaf.
+# Calibrated on RiceLeafBD (min real leaf=0.230, median=0.80+; non-leaf circuit diagram=0.022).
+MIN_LEAF_RATIO = float(os.getenv("MIN_LEAF_RATIO", "0.15"))
 ALLOWED_CONTENT_TYPES = {
     "image/jpeg",
     "image/jpg",
@@ -229,7 +232,17 @@ app.add_middleware(
 )
 
 
-def preprocess_image(image_bytes: bytes, img_size: int) -> tuple[np.ndarray, dict[str, int]]:
+def compute_plant_ratio(rgb_img: Image.Image) -> float:
+    """Estimate fraction of pixels matching natural rice foliage hues (green/yellow-green/golden-brown)."""
+    small = rgb_img.resize((128, 128), Image.Resampling.BILINEAR)
+    hsv = np.asarray(small.convert("HSV"), dtype=np.uint8)
+    h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    green_yellow = (h >= 20) & (h <= 115) & (s >= 45) & (v >= 35)
+    warm_foliage = (h >= 12) & (h < 20) & (s >= 65) & (v >= 55)
+    return float((green_yellow | warm_foliage).mean())
+
+
+def preprocess_image(image_bytes: bytes, img_size: int) -> tuple[np.ndarray, dict[str, int], float]:
     """Decode uploaded image bytes safely, fix EXIF rotation, convert to RGB, and resize."""
     try:
         with Image.open(io.BytesIO(image_bytes)) as raw:
@@ -237,6 +250,7 @@ def preprocess_image(image_bytes: bytes, img_size: int) -> tuple[np.ndarray, dic
             fixed = ImageOps.exif_transpose(raw)
             rgb = fixed.convert("RGB")
             orig_size = {"width": rgb.width, "height": rgb.height}
+            leaf_ratio = compute_plant_ratio(rgb)
             resized = rgb.resize((img_size, img_size), Image.Resampling.BILINEAR)
     except (UnidentifiedImageError, OSError) as exc:
         raise HTTPException(
@@ -251,7 +265,7 @@ def preprocess_image(image_bytes: bytes, img_size: int) -> tuple[np.ndarray, dic
         arr = arr / 255.0
 
     batch = np.expand_dims(arr, axis=0)
-    return batch, orig_size
+    return batch, orig_size, round(leaf_ratio, 4)
 
 
 @app.get("/")
@@ -316,7 +330,49 @@ async def predict(file: UploadFile = File(...)) -> dict[str, Any]:
             detail=f"Image exceeds the {MAX_UPLOAD_MB:.0f} MB upload limit.",
         )
 
-    batch, orig_size = preprocess_image(image_bytes, state["img_size"])
+    batch, orig_size, leaf_ratio = preprocess_image(image_bytes, state["img_size"])
+    classes: list[str] = state["classes"]
+
+    # Out-of-distribution guard: reject images without meaningful rice-leaf foliage color
+    if leaf_ratio < MIN_LEAF_RATIO:
+        zero_scores = [
+            {
+                "label": cls,
+                "probability": 0.0,
+                "severity": get_disease_info(cls)["severity"],
+            }
+            for cls in classes
+        ]
+        return {
+            "is_leaf": False,
+            "leaf_ratio": leaf_ratio,
+            "prediction": "Not a Rice Leaf",
+            "confidence": 0.0,
+            "low_confidence": True,
+            "scores": zero_scores,
+            "details": {
+                "short_name": "Invalid",
+                "severity": "medium",
+                "severity_label": "Not a Leaf",
+                "severity_level": -1,
+                "pathogen": "Non-leaf image detected",
+                "summary": (
+                    "This image does not appear to contain a rice leaf. "
+                    "Please upload a clear photo of a rice leaf in daylight."
+                ),
+                "symptoms": [],
+                "actions": [],
+                "prevention": [],
+            },
+            "meta": {
+                "filename": file.filename or "uploaded_image",
+                "original_size": orig_size,
+                "model_input_size": state["img_size"],
+                "inference_ms": 0.0,
+                "architecture": state["meta"].get("architecture", "EfficientNetV2B0"),
+                "val_accuracy": state["meta"].get("val_accuracy"),
+            },
+        }
 
     start = time.perf_counter()
     raw_probs = state["model"].predict(batch, verbose=0)[0]
@@ -328,7 +384,6 @@ async def predict(file: UploadFile = File(...)) -> dict[str, Any]:
         exp = np.exp(probs - np.max(probs))
         probs = exp / exp.sum()
 
-    classes: list[str] = state["classes"]
     if len(classes) != len(probs):
         raise HTTPException(
             status_code=500,
@@ -357,6 +412,8 @@ async def predict(file: UploadFile = File(...)) -> dict[str, Any]:
 
     info = get_disease_info(predicted_class)
     return {
+        "is_leaf": True,
+        "leaf_ratio": leaf_ratio,
         "prediction": predicted_class,
         "confidence": confidence,
         "low_confidence": confidence < 60.0,

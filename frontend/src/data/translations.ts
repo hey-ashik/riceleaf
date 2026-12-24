@@ -152,6 +152,8 @@ export const CLASS_LABEL_BN: Record<string, string> = {
   "Bacterial Leaf Blight": "ব্যাকটেরিয়াল ব্লাইট",
   "Brown Spot": "বাদামি দাগ",
   "Tungro Virus": "টুংরো ভাইরাস",
+  "Not a Rice Leaf": "ধানের পাতা নয়",
+  Invalid: "অবৈধ ছবি",
   Healthy: "সুস্থ",
   BLB: "ব্লাইট",
   "Brown Spot Short": "বাদামি দাগ",
@@ -163,6 +165,7 @@ export const SEVERITY_LABEL_BN: Record<string, string> = {
   "High Risk": "উচ্চ ঝুঁকি",
   "Moderate Risk": "মাঝারি ঝুঁকি",
   "Critical Risk": "গুরুতর ঝুঁকি",
+  "Not a Leaf": "ধানের পাতা নয়",
   "Review Recommended": "যাচাই প্রয়োজন",
 };
 

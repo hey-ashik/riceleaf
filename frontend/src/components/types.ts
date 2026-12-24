@@ -28,6 +28,8 @@ export interface PredictionMeta {
 }
 
 export interface PredictionResult {
+  is_leaf?: boolean;
+  leaf_ratio?: number;
   prediction: string;
   confidence: number;
   low_confidence: boolean;

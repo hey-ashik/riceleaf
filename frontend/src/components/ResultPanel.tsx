@@ -113,11 +113,18 @@ export function ResultPanel({
                 }
               />
 
-              {result?.low_confidence && (
-                <div className="mt-3 flex items-center gap-1.5 rounded-md border border-[#edd395] bg-[#fcf3de] px-2.5 py-1 text-[11px] font-medium text-[#a66706]">
+              {result?.is_leaf === false ? (
+                <div className="mt-3 flex items-center gap-1.5 rounded-md border border-[#e5c3b9] bg-[#f8ebe7] px-2.5 py-1 text-[11px] font-medium text-[#824334]">
                   <AlertTriangle className="h-3 w-3 shrink-0" />
-                  {t.lowConfidence}
+                  {lang === "bn" ? "ধানের পাতার ছবি দিন" : "Upload a rice leaf photo"}
                 </div>
+              ) : (
+                result?.low_confidence && (
+                  <div className="mt-3 flex items-center gap-1.5 rounded-md border border-[#edd395] bg-[#fcf3de] px-2.5 py-1 text-[11px] font-medium text-[#a66706]">
+                    <AlertTriangle className="h-3 w-3 shrink-0" />
+                    {t.lowConfidence}
+                  </div>
+                )
               )}
             </div>
           </div>
@@ -152,7 +159,7 @@ interface GuidanceSectionProps {
 }
 
 export function GuidanceSection({ result, lang = "en" }: GuidanceSectionProps) {
-  if (!result) return null;
+  if (!result || result.is_leaf === false) return null;
   const t = UI_TEXT[lang];
   const displayName =
     lang === "bn"
