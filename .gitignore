@@ -23,8 +23,8 @@ frontend/.env.local
 .env*.local
 !frontend/.env.local.example
 
-# Nested Hugging Face Space git repo inside backend/
-backend/.git/
+# Nested Hugging Face Space repo (deployed separately to Hugging Face, not Vercel)
+backend/
 
 # OS / IDE
 .DS_Store
