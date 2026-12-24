@@ -1,5 +1,5 @@
 # Large local data & trained weights (push weights to Hugging Face Space via Git LFS, not GitHub)
-Reference/
+Reference/Original Images/
 Original Images.zip
 riceleaf_model_bundle.zip
 *.keras
