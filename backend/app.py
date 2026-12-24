@@ -33,6 +33,25 @@ MAX_UPLOAD_BYTES = int(MAX_UPLOAD_MB * 1024 * 1024)
 # Minimum fraction of natural rice-foliage HSV pixels required to accept an image as a leaf.
 # Calibrated on RiceLeafBD (min real leaf=0.230, median=0.80+; non-leaf circuit diagram=0.022).
 MIN_LEAF_RATIO = float(os.getenv("MIN_LEAF_RATIO", "0.15"))
+# Optional pretrained ImageNet MobileNetV2 gatekeeper to catch humans/objects/UI screenshots
+GATEKEEPER_ENABLED = os.getenv("GATEKEEPER_ENABLED", "true").lower() in {"1", "true", "yes"}
+GATEKEEPER_THRESHOLD = float(os.getenv("GATEKEEPER_THRESHOLD", "0.22"))
+
+# Obvious non-leaf ImageNet labels (avoids rice-leaf lookalikes like zucchini/vine_snake/walking_stick/ear)
+NON_LEAF_KEYWORDS = (
+    "web_site", "laptop", "notebook", "desktop_computer", "monitor", "screen", "television",
+    "cellular_telephone", "mobile_phone", "keyboard", "mouse", "remote_control", "oscilloscope",
+    "menu", "book_jacket", "envelope", "comic_book", "scoreboard", "street_sign",
+    "abaya", "sari", "sarong", "kimono", "suit", "jersey", "trench_coat", "cardigan", "poncho",
+    "gown", "cloak", "vestment", "wig", "mask", "sunglass", "shoe", "sandal", "boot", "hat",
+    "bikini", "brassiere", "jean", "pajama", "sock", "neck_brace", "groom", "bride", "scuba",
+    "car", "cab", "limousine", "jeep", "minivan", "truck", "trailer", "bus", "tractor",
+    "bicycle", "moped", "scooter", "motorcycle", "airliner", "boat", "canoe", "ship",
+    "dog", "cat", "terrier", "retriever", "hound", "poodle", "horse", "cow", "ox", "sheep",
+    "chair", "desk", "sofa", "couch", "bed", "table", "lamp", "toilet", "refrigerator",
+    "pizza", "burger", "sandwich", "burrito", "cake", "plate", "cup", "mug", "bottle", "wine",
+    "house", "palace", "church", "mosque", "castle", "bridge", "building", "shop", "restaurant",
+)
 ALLOWED_CONTENT_TYPES = {
     "image/jpeg",
     "image/jpg",
@@ -52,6 +71,9 @@ state: dict[str, Any] = {
     "model_loaded": False,
     "model_exists": False,
     "load_error": None,
+    "gatekeeper": None,
+    "gatekeeper_decode": None,
+    "gatekeeper_preprocess": None,
     "classes": [],
     "img_size": 224,
     "meta": {},
@@ -195,6 +217,17 @@ def load_artifacts() -> None:
             state["classes"],
             state["img_size"],
         )
+
+        # Load lightweight pretrained ImageNet MobileNetV2 gatekeeper (optional)
+        if GATEKEEPER_ENABLED:
+            try:
+                gk = tf.keras.applications.MobileNetV2(weights="imagenet")
+                state["gatekeeper"] = gk
+                state["gatekeeper_decode"] = tf.keras.applications.mobilenet_v2.decode_predictions
+                state["gatekeeper_preprocess"] = tf.keras.applications.mobilenet_v2.preprocess_input
+                logger.info("Non-leaf ImageNet MobileNetV2 gatekeeper loaded.")
+            except Exception as gk_exc:
+                logger.warning("Gatekeeper unavailable (HSV guard remains active): %s", gk_exc)
     except Exception as exc:
         msg = f"Failed to load model '{MODEL_PATH.name}': {exc}"
         state["model"] = None
@@ -305,6 +338,82 @@ def health() -> dict[str, Any]:
     }
 
 
+def detect_non_leaf_object(batch_rgb_0_255: np.ndarray) -> tuple[bool, str | None]:
+    """Run pretrained MobileNetV2 (ImageNet) to flag obvious non-leaf photos (people, UI, vehicles, etc.)."""
+    gk = state.get("gatekeeper")
+    decode = state.get("gatekeeper_decode")
+    preprocess = state.get("gatekeeper_preprocess")
+    if gk is None or decode is None or preprocess is None:
+        return False, None
+
+    try:
+        # Ensure 224x224 input for ImageNet MobileNetV2
+        if batch_rgb_0_255.shape[1:3] != (224, 224):
+            pil_tmp = Image.fromarray(batch_rgb_0_255[0].astype(np.uint8)).resize(
+                (224, 224), Image.Resampling.BILINEAR
+            )
+            gk_in = np.expand_dims(np.asarray(pil_tmp, dtype=np.float32), axis=0)
+        else:
+            gk_in = batch_rgb_0_255.copy()
+
+        gk_in = preprocess(gk_in)
+        preds = decode(gk.predict(gk_in, verbose=0), top=5)[0]
+        for _, label, prob in preds:
+            low = label.lower()
+            if float(prob) >= GATEKEEPER_THRESHOLD and any(kw in low for kw in NON_LEAF_KEYWORDS):
+                return True, f"{label} ({float(prob)*100:.0f}%)"
+    except Exception as exc:
+        logger.warning("Gatekeeper check skipped: %s", exc)
+    return False, None
+
+
+def _not_a_leaf_response(
+    classes: list[str],
+    filename: str,
+    orig_size: dict[str, int],
+    leaf_ratio: float,
+    reason: str,
+) -> dict[str, Any]:
+    zero_scores = [
+        {
+            "label": cls,
+            "probability": 0.0,
+            "severity": get_disease_info(cls)["severity"],
+        }
+        for cls in classes
+    ]
+    return {
+        "is_leaf": False,
+        "leaf_ratio": leaf_ratio,
+        "prediction": "Not a Rice Leaf",
+        "confidence": 0.0,
+        "low_confidence": True,
+        "scores": zero_scores,
+        "details": {
+            "short_name": "Invalid",
+            "severity": "medium",
+            "severity_label": "Not a Leaf",
+            "severity_level": -1,
+            "pathogen": reason,
+            "summary": (
+                "This image does not appear to contain a rice leaf. "
+                "Please upload a clear photo of a rice leaf in daylight."
+            ),
+            "symptoms": [],
+            "actions": [],
+            "prevention": [],
+        },
+        "meta": {
+            "filename": filename,
+            "original_size": orig_size,
+            "model_input_size": state["img_size"],
+            "inference_ms": 0.0,
+            "architecture": state["meta"].get("architecture", "EfficientNetV2B0"),
+            "val_accuracy": state["meta"].get("val_accuracy"),
+        },
+    }
+
+
 @app.post("/predict")
 async def predict(file: UploadFile = File(...)) -> dict[str, Any]:
     if not state["model_loaded"] or state["model"] is None:
@@ -333,46 +442,27 @@ async def predict(file: UploadFile = File(...)) -> dict[str, Any]:
     batch, orig_size, leaf_ratio = preprocess_image(image_bytes, state["img_size"])
     classes: list[str] = state["classes"]
 
-    # Out-of-distribution guard: reject images without meaningful rice-leaf foliage color
+    # Layer 1: Fast HSV rice-foliage color check (catches paper, diagrams, logos, dark/blue scenes)
     if leaf_ratio < MIN_LEAF_RATIO:
-        zero_scores = [
-            {
-                "label": cls,
-                "probability": 0.0,
-                "severity": get_disease_info(cls)["severity"],
-            }
-            for cls in classes
-        ]
-        return {
-            "is_leaf": False,
-            "leaf_ratio": leaf_ratio,
-            "prediction": "Not a Rice Leaf",
-            "confidence": 0.0,
-            "low_confidence": True,
-            "scores": zero_scores,
-            "details": {
-                "short_name": "Invalid",
-                "severity": "medium",
-                "severity_label": "Not a Leaf",
-                "severity_level": -1,
-                "pathogen": "Non-leaf image detected",
-                "summary": (
-                    "This image does not appear to contain a rice leaf. "
-                    "Please upload a clear photo of a rice leaf in daylight."
-                ),
-                "symptoms": [],
-                "actions": [],
-                "prevention": [],
-            },
-            "meta": {
-                "filename": file.filename or "uploaded_image",
-                "original_size": orig_size,
-                "model_input_size": state["img_size"],
-                "inference_ms": 0.0,
-                "architecture": state["meta"].get("architecture", "EfficientNetV2B0"),
-                "val_accuracy": state["meta"].get("val_accuracy"),
-            },
-        }
+        return _not_a_leaf_response(
+            classes,
+            file.filename or "uploaded_image",
+            orig_size,
+            leaf_ratio,
+            "Low rice-foliage color ratio",
+        )
+
+    # Layer 2: Pretrained ImageNet MobileNetV2 gatekeeper (catches humans, clothing, vehicles, UI)
+    gk_batch = batch * 255.0 if state["preprocessing"] == "rescale_0_1" else batch
+    is_non_leaf, detected_label = detect_non_leaf_object(gk_batch)
+    if is_non_leaf:
+        return _not_a_leaf_response(
+            classes,
+            file.filename or "uploaded_image",
+            orig_size,
+            leaf_ratio,
+            f"Non-leaf object detected ({detected_label})",
+        )
 
     start = time.perf_counter()
     raw_probs = state["model"].predict(batch, verbose=0)[0]
