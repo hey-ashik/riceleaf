@@ -110,6 +110,24 @@ DISEASE_INFO: dict[str, dict] = {
             "Clear volunteer rice plants and grassy weeds between cropping seasons",
         ],
     },
+    "Not a Rice Leaf": {
+        "short_name": "Not Rice Leaf",
+        "severity": "none",
+        "severity_label": "Invalid Image",
+        "severity_level": -1,
+        "pathogen": "N/A — image does not appear to be a rice leaf",
+        "summary": (
+            "The uploaded image does not look like a rice leaf (Oryza sativa). "
+            "Please upload a clear, well-lit close-up photo of a single rice leaf."
+        ),
+        "symptoms": [],
+        "actions": [
+            "Upload a focused photo showing a single rice leaf blade",
+            "Avoid screenshots, people, animals, cars, buildings, or unrelated plants",
+            "Keep the leaf centered against a plain or natural paddy background",
+        ],
+        "prevention": [],
+    },
 }
 
 

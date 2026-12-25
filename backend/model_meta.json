@@ -8,34 +8,36 @@
     "Bacterial Leaf Blight",
     "Brown Spot",
     "Healthy Leaf",
+    "Not a Rice Leaf",
     "Tungro Virus"
   ],
-  "num_classes": 4,
+  "num_classes": 5,
   "dataset_counts": {
     "Bacterial Leaf Blight": 422,
     "Brown Spot": 356,
     "Healthy Leaf": 252,
+    "Not a Rice Leaf": 1100,
     "Tungro Virus": 530
   },
-  "total_images": 1560,
-  "train_images": 1248,
-  "val_images": 312,
-  "val_accuracy": 0.9006,
-  "macro_f1": 0.9164,
-  "macro_auc": 0.9841,
+  "total_images": 2660,
+  "train_images": 2128,
+  "val_images": 532,
+  "val_accuracy": 0.9605,
+  "macro_f1": 0.9533,
+  "macro_auc": 0.9947,
   "per_class_metrics": {
     "Bacterial Leaf Blight": {
-      "precision": 0.8065,
-      "recall": 0.8824,
-      "f1_score": 0.8427,
-      "auc": 0.9721,
-      "support": 85
+      "precision": 0.9136,
+      "recall": 0.881,
+      "f1_score": 0.897,
+      "auc": 0.9905,
+      "support": 84
     },
     "Brown Spot": {
-      "precision": 0.9714,
+      "precision": 0.9577,
       "recall": 0.9577,
-      "f1_score": 0.9645,
-      "auc": 0.9934,
+      "f1_score": 0.9577,
+      "auc": 0.9945,
       "support": 71
     },
     "Healthy Leaf": {
@@ -43,16 +45,23 @@
       "recall": 1.0,
       "f1_score": 1.0,
       "auc": 1.0,
-      "support": 50
+      "support": 51
+    },
+    "Not a Rice Leaf": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "auc": 1.0,
+      "support": 220
     },
     "Tungro Virus": {
-      "precision": 0.8889,
-      "recall": 0.8302,
-      "f1_score": 0.8585,
-      "auc": 0.9711,
+      "precision": 0.8991,
+      "recall": 0.9245,
+      "f1_score": 0.9116,
+      "auc": 0.9886,
       "support": 106
     }
   },
-  "trained_at": "2026-12-24T20:18:17.366262+00:00",
+  "trained_at": "2026-12-25T07:08:50.115289+00:00",
   "tensorflow_version": "2.22.0"
 }
